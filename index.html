@@ -481,6 +481,7 @@
               <th style="padding:12px 16px;color:#fff;font-size:.65rem;font-weight:800;letter-spacing:1.5px;text-transform:uppercase;border-right:1px solid rgba(255,255,255,.2);min-width:200px;background:#0d2b4e">KPIs</th>
               <th style="padding:12px 16px;color:#fff;font-size:.65rem;font-weight:800;letter-spacing:1.5px;text-transform:uppercase;text-align:center;border-right:1px solid rgba(255,255,255,.2);width:130px;background:#0d2b4e">Peso<br>Cuatrimestral</th>
               <th id="th-periodo-label" colspan="4" style="padding:12px 16px;color:#fff;font-size:.65rem;font-weight:800;letter-spacing:1.5px;text-transform:uppercase;text-align:center;border-right:1px solid rgba(255,255,255,.2);background:#1565c0">— Período —</th>
+              <th style="padding:12px 16px;color:#fff;font-size:.65rem;font-weight:800;letter-spacing:1.5px;text-transform:uppercase;text-align:center;border-right:1px solid rgba(255,255,255,.2);width:150px;background:#0d2b4e">Promedio<br>Cuatrimestral</th>
               <th style="padding:12px 16px;color:#fff;font-size:.65rem;font-weight:800;letter-spacing:1.5px;text-transform:uppercase;text-align:center;width:160px;background:#0d2b4e">Estatus<br>Cuatrimestral</th>
             </tr>
             <tr id="kpi-thead-meses" style="background:#1565c0">
@@ -489,11 +490,12 @@
               <th id="th-m2" style="padding:9px 0;color:#fff;font-size:.65rem;font-weight:900;letter-spacing:1.5px;text-transform:uppercase;text-align:center;border-right:1px solid rgba(255,255,255,.3);background:#1565c0">—</th>
               <th id="th-m3" style="padding:9px 0;color:#fff;font-size:.65rem;font-weight:900;letter-spacing:1.5px;text-transform:uppercase;text-align:center;border-right:1px solid rgba(255,255,255,.3);background:#1565c0">—</th>
               <th id="th-m4" style="padding:9px 0;color:#fff;font-size:.65rem;font-weight:900;letter-spacing:1.5px;text-transform:uppercase;text-align:center;border-right:1px solid rgba(255,255,255,.3);background:#1565c0">—</th>
+              <th style="background:#0d2b4e;border-right:1px solid rgba(255,255,255,.2)"></th>
               <th style="background:#0d2b4e"></th>
             </tr>
           </thead>
           <tbody id="kpi-new-tbody">
-            <tr><td colspan="7" style="text-align:center;color:#94a3b8;padding:40px;font-size:.85rem">⏳ Cargando KPIs...</td></tr>
+            <tr><td colspan="8" style="text-align:center;color:#94a3b8;padding:40px;font-size:.85rem">⏳ Cargando KPIs...</td></tr>
           </tbody>
         </table>
       </div>
@@ -1410,7 +1412,8 @@ document.getElementById('mbadge').textContent=mLabel[now.getMonth()]+' '+now.get
 
 function getCuatriActual(){var m=now.getMonth();if(m<=3)return'C1';if(m<=7)return'C2';return'C3';}
 function getMesesCuatri(cid){var c=CUATRIMESTRES.find(function(c){return c.id===cid;});return c?c.meses.slice():[];}
-function mesFinalizado(m){return MESES_ORD.indexOf(m)<now.getMonth();}
+var ANIO_DATOS=2026; // cambiar a 2027 cuando las hojas ya sean de 2027
+function mesFinalizado(m){return now.getFullYear()>ANIO_DATOS||(now.getFullYear()===ANIO_DATOS&&MESES_ORD.indexOf(m)<now.getMonth());}
 
 function getPageMes(page){
   var map={men:'msel-men',rec:'msel-rec',srv:'msel-srv',des:'msel-des',ansop:'msel-ansop'};
@@ -1949,10 +1952,28 @@ async function renderResumen(){
       +'</div></td>'
       +'<td class="kn-peso">'+k.peso+'</td>'
       +mesCols
+      +promedioCuatriHtml(k,det,mesesTerminados,totalMeses)
       +'<td class="kn-estatus">'+estatusHtml+'</td>'
       +'</tr>';
   });
   document.getElementById('kpi-new-tbody').innerHTML=html;
+}
+
+// Promedio simple de los meses cerrados del cuatrimestre, por KPI
+function promedioCuatriHtml(k,det,mesesTerminados,totalMeses){
+  var vals=mesesTerminados.map(function(m){
+    var d=det[m];
+    if(d&&d.val!==null)return d.val;
+    return k.tipo==='tiempo'?null:100; // sin datos = 100% asumido, igual que la celda del mes
+  }).filter(function(v){return v!==null;});
+  if(!vals.length)return'<td class="kn-mes-cell"><div class="kn-mes-val"><span class="kn-dot nd"></span>—</div><span class="kn-badge nd">S/D</span></td>';
+  var prom=vals.reduce(function(s,v){return s+v;},0)/vals.length;
+  var ok=k.tipo==='tiempo'?prom<=k.meta:prom>=k.meta;
+  return'<td class="kn-mes-cell" style="background:#f8fafc">'
+    +'<div class="kn-mes-val" style="font-size:1rem;font-weight:800"><span class="kn-dot '+(ok?'ok':'fail')+'"></span>'+(k.tipo==='tiempo'?fmtMin(prom):prom.toFixed(2)+'%')+'</div>'
+    +'<span class="kn-badge '+(ok?'ok':'fail')+'">'+(ok?'✓ OK':'✗ Fuera de objetivo')+'</span>'
+    +'<div style="font-size:10px;color:#64748b;margin-top:3px">'+(vals.length>=totalMeses?'Cierre · ':'Parcial · ')+vals.length+' de '+totalMeses+' meses</div>'
+    +'</td>';
 }
 
 function computeKpiValoresPorMes(kid,kTipo,kMeta,mesesFiltro){

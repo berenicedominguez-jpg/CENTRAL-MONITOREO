@@ -432,12 +432,13 @@
     <div class="htitles"><div class="t1">Central de Monitoreo Reactivo</div></div>
   </div>
   <div class="hright">
+    <select class="page-msel" id="sel-anio" onchange="cambiarAnio(this.value)" title="Año de los datos"></select>
     <div class="mbadge" id="mbadge">—</div>
-    <button class="rbtn" id="rbtn" onclick="loadAll()">🔄 Actualizar</button>
+    <button class="rbtn" id="rbtn" onclick="loadAll(true)">🔄 Actualizar</button>
     <button class="rbtn" id="force-refresh-btn" onclick="forceRefreshAllCache()" title="Borra el caché de todos los meses y recarga datos frescos" style="background:rgba(239,68,68,.25);border-color:rgba(239,68,68,.5)" onmouseover="this.style.background='rgba(239,68,68,.4)'" onmouseout="this.style.background='rgba(239,68,68,.25)'">🗑️ Forzar recarga</button>
   </div>
 </header>
-<div class="sbar"><span class="dot spin" id="sdot"></span><span id="stxt">Conectando con Google Sheets...</span></div>
+<div class="sbar"><span class="dot spin" id="sdot"></span><span id="stxt">Conectando con Google Sheets...</span><span id="sbase"></span><span id="sfalt" style="color:#b45309;font-weight:700"></span></div>
 <div class="layout">
   <nav class="sidebar">
     <div class="sidebar-title">Menú</div>
@@ -1261,6 +1262,93 @@ var INTERVALOS=['- 30 MINUTOS','30 MINUTOS - 1 HR','1-3 HRS.','3-12 HRS.','12 HR
 var CON_MAP={'general':['GENERAL','CONECTIVIDAD GENERAL'],'legacy':['LEGACY'],'s1':['S1'],'s2':['S2'],'s3':['S3'],'bafar':['BAFAR'],'recuperamovil':['RECUPERAMOVIL']};
 var CHART_H=200;
 var now=new Date();
+/* ── AÑO DE LOS DATOS ─────────────────────────────────────────
+   2026 lee las pestañas originales; de 2027 en adelante, las que llevan el
+   año en el nombre (RECUPERACIONES 2027, ROBOS 2027...). Los años se agregan
+   solos al selector; en diciembre aparece ya el siguiente. */
+var ANIO_BASE=2026;
+var ANIO_SEL=Math.max(now.getFullYear(),ANIO_BASE);
+var hojasFaltantes=[];
+/* ── CONSULTA ÚNICA ── ?sheet=TODO trae todas las hojas del año en una respuesta.
+   apiFetch toma cada hoja de ahí; si no viene (o TODO falla), la pide como antes. */
+var paquete=null,paqueteAnio=0,zohoEnVivo=false,kpisCerrados={};
+function pedirPaquete(fresco){
+  var anio=ANIO_SEL;paqueteAnio=anio;
+  var consulta=fetch(API+'?sheet=TODO&anio='+anio+(fresco?'&fresco=1':'')).then(function(r){return r.json();}).then(function(j){return j&&j.hojas?j:null;}).catch(function(){return null;});
+  var limite=new Promise(function(res){setTimeout(function(){res(null);},90000);});
+  paquete=Promise.race([consulta,limite]).then(function(j){
+    if(anio!==ANIO_SEL)return j;
+    kpisCerrados={};
+    var el=document.getElementById('sbase');
+    if(!j){if(el)el.textContent='· Consulta única no disponible, usando consultas por hoja';return null;}
+    (j.kpisCerrados||[]).forEach(function(k){kpisCerrados[k.id+'|'+k.mes]={val:k.valor,cumple:k.cumple};});
+    KPI_CONFIG.forEach(function(k){
+      var m=(j.metas||{})[k.id];
+      if(m){k.meta=m.meta;k.peso=m.peso+'%';k.meta_label=k.tipo==='tiempo'?'≤ '+m.meta+' min':'≥ '+m.meta+'%';}
+    });
+    if(el)el.textContent='· Hojas leídas a las '+new Date(j.generado).toLocaleTimeString('es-MX',{hour:'2-digit',minute:'2-digit'});
+    return j;
+  });
+  return paquete;
+}
+function apiFetch(q){
+  var anio=ANIO_SEL,p=new URLSearchParams(q),hoja=p.get('sheet'),mes=p.get('mes');
+  if(!paquete||paqueteAnio!==anio)pedirPaquete(false);
+  var enVivo=p.get('desde')||(zohoEnVivo&&mes&&mes===getMesActualFrontend());
+  return (enVivo?Promise.resolve(null):paquete).then(function(j){
+    if(anio!==ANIO_SEL)return new Promise(function(){});
+    var d=j&&j.hojas[mes?hoja+'|'+mes.toUpperCase():hoja];
+    if(d)return{ok:true,status:200,json:function(){return Promise.resolve(JSON.parse(JSON.stringify(d)));}};
+    return fetch(API+q+'&anio='+anio).then(function(r){
+      return r.json().then(function(x){return{ok:r.ok,status:r.status,json:function(){return Promise.resolve(x);}};});
+    });
+  }).then(function(resp){
+    if(anio!==ANIO_SEL)return new Promise(function(){}); // respuesta de un año que ya no está en pantalla
+    resp.json().then(function(x){
+      if(x&&x.faltante&&anio===ANIO_SEL&&hojasFaltantes.indexOf(x.faltante)===-1){hojasFaltantes.push(x.faltante);pintarFaltantes();}
+    });
+    return resp;
+  });
+}
+function pintarFaltantes(){
+  var el=document.getElementById('sfalt');
+  if(el)el.textContent=hojasFaltantes.length?'⚠️ Falta crear: '+hojasFaltantes.join(', '):'';
+}
+// ¿El dato es del año elegido? Sin año cuenta como 2026.
+function esDelAnio(anio){
+  anio=Number(anio)||ANIO_BASE;
+  return ANIO_SEL===ANIO_BASE?anio<=ANIO_BASE:anio===ANIO_SEL;
+}
+// Índice del mes en curso visto desde el año elegido: año pasado = 12 (todo cerrado), futuro = 0
+function mesIdxRef(){
+  var h=new Date();
+  return ANIO_SEL<h.getFullYear()?12:ANIO_SEL>h.getFullYear()?0:h.getMonth();
+}
+function pintarAnio(){
+  var el=document.getElementById('sel-anio');
+  if(el){
+    var fin=Math.max(now.getFullYear()+(now.getMonth()===11?1:0),ANIO_BASE),h='';
+    for(var a=ANIO_BASE;a<=fin;a++)h+='<option value="'+a+'"'+(a===ANIO_SEL?' selected':'')+'>'+a+'</option>';
+    el.innerHTML=h;
+  }
+  document.getElementById('mbadge').textContent=ANIO_SEL===now.getFullYear()?mLabel[now.getMonth()]+' '+ANIO_SEL:'Año '+ANIO_SEL;
+}
+function cambiarAnio(a){
+  ANIO_SEL=parseInt(a,10)||ANIO_BASE;
+  recData=[];srvData=[];robosData=[];zohoAgentes=[];pendientesData=[];nmdpData=[];expedientesData={};rezagadosData=[];monitoreoData=[];capacitacionesData=[];
+  expedientesRecuperadorData={nombres:[],metrics:{}};expedientesRecuperadorHist={};expedientesRecuperadorMeses=[];
+  solicitudesData=[];conectividadData={};whatsappCMData=[];frtFallbackMap={};frtFallbackGlobal=0;
+  zohoHistorial={};zohoHistorialTotal={};conectividadHistorial={};
+  revisionEquiposRaw=[];nmdpSoporteData=[];cancelacionesData=[];proyectosIAData=[];solicitudesResumenData=[];solicitudesWhatsAppData=[];
+  hojasFaltantes=[];pintarFaltantes();
+  ['msel-men','msel-rec','msel-srv','msel-des','msel-ansop','msel-solic','msel-nmdp','msel-pia','msel-pia-mes','pf-mes','pf-plataforma'].forEach(function(id){var e=document.getElementById(id);if(e)e.value='';});
+  ['req-total-rev','req-avance-global','req-incidencias'].forEach(function(id){var e=document.getElementById(id);if(e)e.textContent='—';});
+  var d=document.getElementById('req-incidencias-delta');if(d)d.innerHTML='';
+  var tf=document.getElementById('req-tfoot');if(tf)tf.style.display='none';
+  pintarAnio();
+  loadMonitoreoExterno().then(render);
+  loadAll();
+}
 var recData=[],srvData=[],robosData=[],zohoAgentes=[],pendientesData=[],nmdpData=[],expedientesData={},rezagadosData=[],monitoreoData=[],capacitacionesData=[];
 var expedientesRecuperadorData={nombres:[],metrics:{}};
 var expedientesRecuperadorHist={}; // {'OCTUBRE 2026':{nombres:[],metrics:{}}}
@@ -1284,24 +1372,25 @@ var ZOHO_TTL_MS = 8 * 60 * 60 * 1000; // 8 horas en ms
 
 // ⚠️ Siempre recalcular — no cachear en variable fija
 function getMesActualFrontend(){
-  return MESES_ORD[new Date().getMonth()];
+  return MESES_ORD[Math.min(mesIdxRef(),11)];
 }
 
 // Un mes está cerrado si su índice es menor al mes actual
 function mesCerradoFrontend(mes){
   var idx = MESES_ORD.indexOf(mes.toUpperCase().trim());
-  return idx >= 0 && idx < new Date().getMonth();
+  return idx >= 0 && idx < mesIdxRef();
 }
 
-function zohoCacheKey(mes){ return 'zoho_cache_' + mes.toUpperCase(); }
+function zohoCacheKey(mes){ return 'zoho_cache_' + mes.toUpperCase() + '_' + ANIO_SEL; }
 
 function zohoCacheGet(mes){
   try{
     var raw = localStorage.getItem(zohoCacheKey(mes));
     if(!raw) return null;
     var obj = JSON.parse(raw);
-    // Si el mes ya cerró (o estaba marcado como cerrado en la caché), nunca expira
-    if(mesCerradoFrontend(mes) || obj.cerrado) return obj;
+    // Mes cerrado: nunca expira si se guardó después del cierre definitivo (día 1, 9am).
+    // Si se guardó antes, puede estar incompleto: aplica el TTL y se vuelve a pedir.
+    if(mesCerradoFrontend(mes) && (obj.ts||0) >= new Date(ANIO_SEL, MESES_ORD.indexOf(mes.toUpperCase().trim())+1, 2).getTime()) return obj;
     // Mes actual: respetar TTL de 24h
     var expired = (Date.now() - (obj.ts||0)) > ZOHO_TTL_MS;
     if(expired) return null;
@@ -1347,7 +1436,8 @@ function forceRefreshAllCache(){
   zohoAgentes=[];
   zohoHistorial={};
   // Recargar todos los datos
-  loadAll();
+  zohoEnVivo=true;
+  loadAll(true).then(function(){zohoEnVivo=false;});
   if(btn){
     setTimeout(function(){
       btn.disabled=false;
@@ -1408,12 +1498,11 @@ var KPI_CONFIG=[
   {id:'capac',icon:'📚',iconBg:'#fdf4ff',nombre:'Capacitaciones / Satisfacción',meta_label:'≥ 95%',peso:'5%',meta:95,tipo:'mayor'}
 ];
 var activeCuatri='C1';
-document.getElementById('mbadge').textContent=mLabel[now.getMonth()]+' '+now.getFullYear();
+pintarAnio();
 
-function getCuatriActual(){var m=now.getMonth();if(m<=3)return'C1';if(m<=7)return'C2';return'C3';}
+function getCuatriActual(){var m=mesIdxRef();if(m<=3)return'C1';if(m<=7)return'C2';return'C3';}
 function getMesesCuatri(cid){var c=CUATRIMESTRES.find(function(c){return c.id===cid;});return c?c.meses.slice():[];}
-var ANIO_DATOS=2026; // cambiar a 2027 cuando las hojas ya sean de 2027
-function mesFinalizado(m){return now.getFullYear()>ANIO_DATOS||(now.getFullYear()===ANIO_DATOS&&MESES_ORD.indexOf(m)<now.getMonth());}
+function mesFinalizado(m){return MESES_ORD.indexOf(m)<mesIdxRef();}
 
 function getPageMes(page){
   var map={men:'msel-men',rec:'msel-rec',srv:'msel-srv',des:'msel-des',ansop:'msel-ansop'};
@@ -1469,7 +1558,7 @@ async function loadZohoHistorial(){
       return;
     }
     try{
-      var json=await fetch(API+'?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(m)).then(function(r){return r.json();});
+      var json=await apiFetch('?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(m)).then(function(r){return r.json();});
       if(json.error)return;
       var ag=json.data||[];
       var tMin=ag.reduce(function(s,a){return s+(parseFloat(a.totalMinutes)||0);},0);
@@ -1553,17 +1642,18 @@ function renderPage(p){
   if(p==='proyectos-ia')renderProyectosIA();
 }
 
-async function loadAll(){
+async function loadAll(fresco){
+  if(fresco)pedirPaquete(true);
   var btn=document.getElementById('rbtn'),dot=document.getElementById('sdot'),stxt=document.getElementById('stxt');
   btn.disabled=true;btn.textContent='⏳ Cargando...';dot.className='dot spin';stxt.textContent='Conectando...';
   zohoAgentes=[];
   try{
     var results=await Promise.all([
-      fetch(API+'?sheet=RECUPERACIONES').then(function(r){return r.json();}),
-      fetch(API+'?sheet=SERVICIO').then(function(r){return r.json();}),
-      fetch(API+'?sheet='+encodeURIComponent('ROBOS 2026')).then(function(r){return r.json();}),
-      fetch(API+'?sheet=CONECTIVIDAD').then(function(r){return r.json();}),
-      fetch(API+'?sheet=NMDP').then(function(r){return r.json();})
+      apiFetch('?sheet=RECUPERACIONES').then(function(r){return r.json();}),
+      apiFetch('?sheet=SERVICIO').then(function(r){return r.json();}),
+      apiFetch('?sheet='+encodeURIComponent('ROBOS '+ANIO_SEL)).then(function(r){return r.json();}),
+      apiFetch('?sheet=CONECTIVIDAD').then(function(r){return r.json();}),
+      apiFetch('?sheet=NMDP').then(function(r){return r.json();})
     ]);
     var j1=results[0],j2=results[1],j3=results[2],j4=results[3],j5=results[4];
     if(j1.error)throw new Error(j1.error);
@@ -1691,7 +1781,7 @@ async function loadAll(){
           expPortatil:kPortatil?(parseFloat(r[kPortatil]||0)||0):0,
           mesOrden:MESES_ORD.indexOf(mes.toUpperCase().trim())
         };
-      }).filter(Boolean).sort(function(a,b){return a.mesOrden-b.mesOrden;});
+      }).filter(function(d){return d&&d.mesOrden<=mesIdxRef();}).sort(function(a,b){return a.mesOrden-b.mesOrden;}); // sin meses futuros ya preparados en la hoja
       // Histórico Expedientes por Recuperador: ordenar y poblar selector
       expedientesRecuperadorMeses.sort(function(a,b){return ordenMesRecup(a)-ordenMesRecup(b);});
       // Poblar selector NMDP
@@ -1702,7 +1792,7 @@ async function loadAll(){
         if(nmdpData.length)selNmdp.value=nmdpData[nmdpData.length-1].mes;
       }
     }
-    var meses=[...new Set(recData.map(function(r){return r.mes;}).concat(robosData.map(function(r){return r.mes;})))].filter(Boolean).sort(function(a,b){return MESES_ORD.indexOf(a)-MESES_ORD.indexOf(b);});
+    var meses=[...new Set(recData.map(function(r){return r.mes;}).concat(robosData.map(function(r){return r.mes;})))].filter(function(m){return m&&MESES_ORD.indexOf(m)<=mesIdxRef();}).sort(function(a,b){return MESES_ORD.indexOf(a)-MESES_ORD.indexOf(b);});
     poblarSelectoresMes(meses);
     pendientesData=robosData.filter(function(r){return r.comentarios==='INCOMPLETO';});
     poblarFiltrosPendientes();
@@ -1724,7 +1814,7 @@ async function loadAll(){
       stxt.textContent='✅ Datos cargados · Tickets Internos desde caché ('+(horasAtras===0?'hace menos de 1h':'hace ~'+horasAtras+'h')+')';
     } else {
       await new Promise(function(resolve){
-        fetch(API+'?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(mesActual)).then(function(r){return r.json();}).then(function(json){
+        apiFetch('?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(mesActual)).then(function(r){return r.json();}).then(function(json){
           if(!json.error){
             var ag=json.data||[];
             var tMin=ag.reduce(function(s,a){return s+(parseFloat(a.totalMinutes)||0);},0);
@@ -1751,7 +1841,7 @@ async function loadFrtFallback(mesActual){
     var cached=zohoCacheGet(mesPrev);
     var fb=cached && cached.agentes ? cached.agentes : null;
     if(!fb){
-      var json=await fetch(API+'?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(mesPrev)).then(function(r){return r.json();});
+      var json=await apiFetch('?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(mesPrev)).then(function(r){return r.json();});
       if(json.error)return;
       fb=json.data||[];
       var tMin=fb.reduce(function(s,a){return s+(a.totalMinutes||0);},0);
@@ -1825,7 +1915,7 @@ async function renderResumen(){
   if(faltantes.length){
     await Promise.all(faltantes.map(async function(m){
       try{
-        var json=await fetch(API+'?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(m)).then(function(r){return r.json();});
+        var json=await apiFetch('?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(m)).then(function(r){return r.json();});
         if(json.error)return;
         var ag=json.data||[];
         var tMin=ag.reduce(function(s,a){return s+(parseFloat(a.totalMinutes)||0);},0);
@@ -1976,7 +2066,13 @@ function promedioCuatriHtml(k,det,mesesTerminados,totalMeses){
     +'</td>';
 }
 
+// Meses ya cerrados en BASE: se usa el resultado guardado, no el que den hoy las hojas
 function computeKpiValoresPorMes(kid,kTipo,kMeta,mesesFiltro){
+  var r=computeKpiValoresVivos(kid,kTipo,kMeta,mesesFiltro);
+  mesesFiltro.forEach(function(m){var c=kpisCerrados[kid+'|'+m];if(c)r[m]={val:c.val,cumple:c.cumple};});
+  return r;
+}
+function computeKpiValoresVivos(kid,kTipo,kMeta,mesesFiltro){
   var result={};mesesFiltro.forEach(function(m){result[m]={val:null,cumple:null};});
   if(kid==='tickets'){
     mesesFiltro.forEach(function(m){
@@ -2382,7 +2478,7 @@ async function loadZohoAgentes(mes){
       var mesesConCache=MESES_ORD.filter(function(m){var c=zohoCacheGet(m);return c&&c.agentes&&c.agentes.length;});
       if(!mesesConCache.length){
         // Nada cacheado aún → cargar el mes actual al menos y reintentar
-        var jsonAct=await fetch(API+'?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(getMesActualFrontend())).then(function(r){return r.json();});
+        var jsonAct=await apiFetch('?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(getMesActualFrontend())).then(function(r){return r.json();});
         if(!jsonAct.error&&jsonAct.data&&jsonAct.data.length){
           var avgAct=zohoAvgFromAgentes(jsonAct.data);
           zohoCacheSet(getMesActualFrontend(),avgAct||undefined,jsonAct.data);
@@ -2401,7 +2497,7 @@ async function loadZohoAgentes(mes){
         if(cached.avg) zohoHistorial[mesKey]=cached.avg;
         zohoHistorialTotal[mesKey]=zohoAgentes.reduce(function(s,a){return s+(a.tickets||0);},0);
       } else {
-        var json=await fetch(API+'?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(mesKey)).then(function(r){return r.json();});
+        var json=await apiFetch('?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(mesKey)).then(function(r){return r.json();});
         if(json.error) throw new Error(json.error);
         zohoAgentes=json.data||[];
         var avg=zohoAvgFromAgentes(zohoAgentes);
@@ -2410,7 +2506,7 @@ async function loadZohoAgentes(mes){
         zohoCacheSet(mesKey,avg||undefined,zohoAgentes);
       }
     } else if(!cached || !cached.agentes || !cached.agentes.length){
-      var json=await fetch(API+'?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(mesKey)).then(function(r){return r.json();});
+      var json=await apiFetch('?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(mesKey)).then(function(r){return r.json();});
       if(json.error) throw new Error(json.error);
       zohoAgentes=json.data||[];
       var avg=zohoAvgFromAgentes(zohoAgentes);
@@ -2419,8 +2515,8 @@ async function loadZohoAgentes(mes){
       zohoCacheSet(mesKey,avg||undefined,zohoAgentes);
     } else {
       var desdeISO=new Date(cached.ts).toISOString();
-      var url=API+'?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(mesKey)+'&desde='+encodeURIComponent(desdeISO);
-      var jsonD=await fetch(url).then(function(r){return r.json();});
+      var url='?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(mesKey)+'&desde='+encodeURIComponent(desdeISO);
+      var jsonD=await apiFetch(url).then(function(r){return r.json();});
       if(!jsonD.error && jsonD.data && jsonD.data.length && jsonD.fuente==='incremental'){
         zohoAgentes=jsonD.data;
         var avg=zohoAvgFromAgentes(zohoAgentes);
@@ -2466,8 +2562,8 @@ async function loadMonitoreoExterno(){
   var MAX_REINTENTOS=3,DELAY=1500;
   for(var intento=1;intento<=MAX_REINTENTOS;intento++){
     try{
-      var url=API+'?sheet=MONITOREO';
-      var resp=await fetch(url);
+      var url='?sheet=MONITOREO';
+      var resp=await apiFetch(url);
       if(!resp.ok)throw new Error('HTTP '+resp.status);
       var json=await resp.json();
       if(json.error){console.warn('MONITOREO sheet error:',json.error);return;}
@@ -2544,7 +2640,7 @@ async function loadZohoTickets(mes){
       var mesesConCache=MESES_ORD.filter(function(m){var c=zohoCacheGet(m);return c&&c.agentes&&c.agentes.length;});
       if(!mesesConCache.length){
         if(dt)dt.textContent='⏳ Consultando Zoho...';
-        var jsonAct=await fetch(API+'?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(getMesActualFrontend())).then(function(r){return r.json();});
+        var jsonAct=await apiFetch('?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(getMesActualFrontend())).then(function(r){return r.json();});
         if(!jsonAct.error&&jsonAct.data&&jsonAct.data.length){
           var avgAct=zohoAvgFromAgentes(jsonAct.data);
           zohoCacheSet(getMesActualFrontend(),avgAct||undefined,jsonAct.data);
@@ -2574,7 +2670,7 @@ async function loadZohoTickets(mes){
         if(cached.avg) zohoHistorial[mesKey]=cached.avg;
       } else {
         if(dt) dt.textContent='⏳ Consultando Zoho...';
-        var json=await fetch(API+'?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(mesKey)).then(function(r){return r.json();});
+        var json=await apiFetch('?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(mesKey)).then(function(r){return r.json();});
         if(json.error) throw new Error(json.error);
         agentes=json.data||[];
         var avg=zohoAvgFromAgentes(agentes);
@@ -2584,7 +2680,7 @@ async function loadZohoTickets(mes){
     } else if(!cached || !cached.agentes || !cached.agentes.length){
       // Mes actual sin caché → fetch completo
       if(dt) dt.textContent='⏳ Consultando Zoho...';
-      var json=await fetch(API+'?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(mesKey)).then(function(r){return r.json();});
+      var json=await apiFetch('?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(mesKey)).then(function(r){return r.json();});
       if(json.error) throw new Error(json.error);
       agentes=json.data||[];
       var avg=zohoAvgFromAgentes(agentes);
@@ -2593,8 +2689,8 @@ async function loadZohoTickets(mes){
     } else {
       // Mes actual con caché válida → incremental
       var desdeISO=new Date(cached.ts).toISOString();
-      var url=API+'?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(mesKey)+'&desde='+encodeURIComponent(desdeISO);
-      var jsonD=await fetch(url).then(function(r){return r.json();});
+      var url='?sheet=ZOHO_AGENTES&mes='+encodeURIComponent(mesKey)+'&desde='+encodeURIComponent(desdeISO);
+      var jsonD=await apiFetch(url).then(function(r){return r.json();});
       if(!jsonD.error && jsonD.data && jsonD.data.length && jsonD.fuente==='incremental'){
         agentes=jsonD.data; // backend ya hizo el merge
         var avg=zohoAvgFromAgentes(agentes);
@@ -2800,7 +2896,7 @@ async function loadHistoricos(){
   var hojas=[{key:'HISTORICO_NUMARIS',cid:'nc-hist-numaris',title:'📈 Histórico Numaris'},{key:'HISTORICO_INBURSA',cid:'nc-hist-inbursa',title:'📈 Histórico INBURSA'},{key:'HISTORICO_EASYTRACK',cid:'nc-hist-easytrack',title:'📈 Histórico EASYTRACK'}];
   await Promise.all(hojas.map(async function(h){
     try{
-      var json=await fetch(API+'?sheet='+encodeURIComponent(h.key)).then(function(r){return r.json();});
+      var json=await apiFetch('?sheet='+encodeURIComponent(h.key)).then(function(r){return r.json();});
       if(json.error)return;
       var rows=(json.rows||[]).map(function(r){return{anio:parseInt(r['año']||r['ano']||r['anio']||0),rec:parseFloat(r['recuperadas']||0)||0,noRec:parseFloat(r['no_recuperadas']||0)||0};}).filter(function(r){return r.anio>0;}).sort(function(a,b){return a.anio-b.anio;});
       buildNcChart({containerId:h.cid,title:h.title,data:rows.map(function(r){var total=r.rec+r.noRec;return{label:String(r.anio),primary:r.rec,secondary:r.noRec,pct:total>0?(r.rec/total*100):null};}),labelP:'Unidad Recuperada',labelS:'Unidad No Recuperada',singleBar:false});
@@ -2810,9 +2906,9 @@ async function loadHistoricos(){
 
 async function loadActividades(){
   try{
-    var json=await fetch(API+'?sheet=ACTIVIDADES').then(function(r){return r.json();});
+    var json=await apiFetch('?sheet=ACTIVIDADES').then(function(r){return r.json();});
     if(json.error)return;
-    solicitudesData=(json.rows||[]).map(function(r){var keys=Object.keys(r);var kMon=keys.find(function(k){return k.toLowerCase().indexOf('monitorista')!==-1||k.toLowerCase().indexOf('agente')!==-1||k.toLowerCase().indexOf('operador')!==-1;});var d=new Date(String(r['fecha']||r['FECHA']||''));var mes=isNaN(d.getTime())?'':MESES_ORD[d.getMonth()];return{mes:mes,anio:isNaN(d.getTime())?'':d.getFullYear(),monitorista:String(r[kMon]||'').trim().toUpperCase()};}).filter(function(r){return r.mes&&r.monitorista;});
+    solicitudesData=(json.rows||[]).map(function(r){var keys=Object.keys(r);var kMon=keys.find(function(k){return k.toLowerCase().indexOf('monitorista')!==-1||k.toLowerCase().indexOf('agente')!==-1||k.toLowerCase().indexOf('operador')!==-1;});var d=new Date(String(r['fecha']||r['FECHA']||''));var mes=isNaN(d.getTime())?'':MESES_ORD[d.getMonth()];return{mes:mes,anio:isNaN(d.getTime())?'':d.getFullYear(),monitorista:String(r[kMon]||'').trim().toUpperCase()};}).filter(function(r){return r.mes&&r.monitorista&&esDelAnio(r.anio);});
     renderSolicitudes();
   }catch(e){}
 }
@@ -2835,7 +2931,7 @@ function renderSolicitudes(){
 async function fetchSheetConFallback(nombres){
   for(var i=0;i<nombres.length;i++){
     try{
-      var json=await fetch(API+'?sheet='+encodeURIComponent(nombres[i])).then(function(r){return r.json();});
+      var json=await apiFetch('?sheet='+encodeURIComponent(nombres[i])).then(function(r){return r.json();});
       if(json&&!json.error&&json.rows&&json.rows.length){console.warn('[WhatsappCM] hoja "'+nombres[i]+'" OK, filas:',json.rows.length,'— ejemplo:',json.rows[0]);return json;}
       if(json&&json.error)console.warn('[WhatsappCM] hoja "'+nombres[i]+'" devolvió error:',json.error);
       else console.warn('[WhatsappCM] hoja "'+nombres[i]+'" sin filas o vacía');
@@ -2858,7 +2954,7 @@ async function loadWhatsappCM(){
         var mes=String(r[kMes]||'').toUpperCase().trim();
         var anio=r[kAnio]?Number(r[kAnio]):'';
         var l1=Number(r[kL1])||0,l2=Number(r[kL2])||0;
-        if(!mes)return;
+        if(!mes||!esDelAnio(anio))return;
         // Se reconstruyen entradas "placeholder" (sin contenido real) solo para que el resto
         // del dashboard, que cuenta con .filter(...).length, siga funcionando sin cambios.
         for(var i=0;i<l1;i++)expandido.push({mes:mes,anio:anio,linea:1});
@@ -2885,7 +2981,7 @@ async function loadWhatsappCM(){
         var anio=isNaN(d.getTime())?'':d.getFullYear();
         var cat=String(r[kCat]||'').toUpperCase().trim().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
         return{mes:mes,anio:anio,cat:cat,linea:lineaId};
-      }).filter(function(r){return r.mes&&r.cat.indexOf('PERTENECE A CM')!==-1&&r.cat.indexOf('NO PERTENECE')===-1;});
+      }).filter(function(r){return r.mes&&esDelAnio(r.anio)&&r.cat.indexOf('PERTENECE A CM')!==-1&&r.cat.indexOf('NO PERTENECE')===-1;});
     };
     var l1=parseLinea(results[0],1),l2=parseLinea(results[1],2);
     console.warn('[WhatsappCM] "Pertenece a CM" encontrados → línea1:',l1.length,'línea2:',l2.length);
@@ -2937,7 +3033,7 @@ async function loadRevisionEquipos(){
         rev:parseFloat(r[kRev])||0,
         incidencias:parseFloat(r[kInc])||0
       };
-    }).filter(function(r){return r.plataforma&&r.cuenta&&r.fechaTs>0;});
+    }).filter(function(r){return r.plataforma&&r.cuenta&&r.fechaTs>0&&esDelAnio(r.fecha.getFullYear());});
     console.warn('[RevisionEquipos] filas cargadas:',revisionEquiposRaw.length);
     var mesInicial=getPageMes('srv');
     renderRevisionEquipos(mesInicial);
@@ -3197,7 +3293,7 @@ async function loadProyectosIA(){
         llamados:parseFloat(r[kLlamados])||0,
         seguimiento:r[kSeg]!==''&&r[kSeg]!==undefined&&r[kSeg]!==null?(parseFloat(r[kSeg])||0):null
       };
-    }).filter(function(r){return r.cliente&&r.fechaTs>0;});
+    }).filter(function(r){return r.cliente&&r.fechaTs>0&&esDelAnio(r.fecha.getFullYear());});
     console.warn('[ProyectosIA] filas cargadas:',proyectosIAData.length);
     poblarClientesPIA();
     poblarMesesPIA();
@@ -3281,7 +3377,7 @@ function renderAnalisisSoporte(mes){
   monitoreoData.forEach(function(r){if(!byMesExternos[r.mes])byMesExternos[r.mes]=0;byMesExternos[r.mes]+=r.enviados;});
   var byMesEquiposRev={};
   revisionEquiposRaw.forEach(function(r){var k=MESES_ORD[r.fecha.getMonth()];if(!byMesEquiposRev[k])byMesEquiposRev[k]=0;byMesEquiposRev[k]+=r.rev;});
-  var anioRef=new Date().getFullYear();
+  var anioRef=ANIO_SEL;
   function diasEnMes(m){var idx=MESES_ORD.indexOf(m);return idx>=0?new Date(anioRef,idx+1,0).getDate():30;}
 
   // ── DETERMINAR EL CONJUNTO DE MESES A USAR (igual para cards y gráfico) ──
@@ -3393,7 +3489,7 @@ function exportPDF(){
   var mesesTerminados=mesesFiltro.filter(function(m){return mesFinalizado(m);});
   var totalMeses=mesesFiltro.length||4;
   var cuatriObj=CUATRIMESTRES.find(function(c){return c.id===activeCuatri;});
-  var labelPeriodo=cuatriObj?cuatriObj.label:'—';
+  var labelPeriodo=(cuatriObj?cuatriObj.label:'—')+' '+ANIO_SEL;
   var scoreVal=document.getElementById('rb-kpis-ok').textContent;
   var proyVal=document.getElementById('rb-kpis-fail').textContent;
   var fechaGen=new Date().toLocaleDateString('es-MX',{day:'2-digit',month:'long',year:'numeric'});
@@ -3827,17 +3923,18 @@ function renderNMDPDonut(rec,noRec){
  
  async function loadDetalleSolicitudes(){
    try{
-     var json=await fetch(API+'?sheet=SOLICITUDES_RESUMEN').then(function(r){return r.json();});
+     var json=await apiFetch('?sheet=SOLICITUDES_RESUMEN').then(function(r){return r.json();});
      if(json.error){console.warn('[DetalleSolicitudes] error:',json.error);return;}
      solicitudesResumenData=(json.rows||[]).map(function(r){
        return{
          mes:String(r['mes']||'').toUpperCase().trim(),
+         anio:r['anio']||r['año']||(String(r['mes']||'').match(/20\d\d/)||[])[0],
          solicitud:String(r['solicitud']||'Sin categoría').trim(),
          total:parseFloat(r['total'])||0,
          cerrado:(r['cerrado']===true||String(r['cerrado']).toUpperCase()==='TRUE'),
          guardadoEn:r['guardado_en']||''
        };
-     }).filter(function(r){return r.mes;});
+     }).filter(function(r){return r.mes&&esDelAnio(r.anio);});
      console.warn('[DetalleSolicitudes] filas cargadas:',solicitudesResumenData.length);
      poblarSelectorSolicitudes();
      renderDetalleSolicitudes();
@@ -3855,7 +3952,7 @@ function renderNMDPDonut(rec,noRec){
 
  async function loadDetalleSolicitudesWhatsApp(){
    try{
-     var json=await fetch(API+'?sheet=WHATSAPP_SOLICITUDES_RESUMEN').then(function(r){return r.json();});
+     var json=await apiFetch('?sheet=WHATSAPP_SOLICITUDES_RESUMEN').then(function(r){return r.json();});
      if(json.error){console.warn('[DetalleSolicitudesWhatsApp] error:',json.error);return;}
      solicitudesWhatsAppData=(json.rows||[]).map(function(r){
        return{
